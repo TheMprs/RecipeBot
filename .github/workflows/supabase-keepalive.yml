@@ -1,0 +1,62 @@
+name: Supabase keep-alive
+
+# Supabase pauses a free-tier project after about a week with no database activity
+# (RecipeBook was paused and had to be resumed on 2026-12-12). This runs one real query
+# every three days so the project always has recent activity, with no one having to
+# remember to open the app.
+#
+# Needs one repository secret, SUPABASE_ANON_KEY: the project's public anon key (Supabase
+# dashboard -> Project Settings -> API, the same value as the web app's
+# VITE_SUPABASE_ANON_KEY). It is the key every visitor's browser already gets, but it is
+# kept out of the file all the same.
+
+on:
+  schedule:
+    # 06:23 UTC on days 1, 4, 7 ... of the month. The longest gap, across a month's end,
+    # is 3-4 days, well inside the ~7 days before a pause. Off the hour on purpose:
+    # GitHub delays jobs scheduled on the hour when it is busy.
+    - cron: '23 6 */3 * *'
+  workflow_dispatch: # "Run workflow" button, to test it or to wake the project by hand
+
+permissions:
+  contents: read
+  actions: write # only for the "stay enabled" step below
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: https://eoytwvulhquopnzhlkhw.supabase.co
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+    steps:
+      - name: Query the database
+        run: |
+          if [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::Repository secret SUPABASE_ANON_KEY is not set (Settings -> Secrets and variables -> Actions)."
+            exit 1
+          fi
+          # A real read through the REST API reaches Postgres, which is what counts as
+          # activity. Row-level security may hide every row from the anon key; an empty
+          # list is still a successful query.
+          status=$(curl -sS -o body.json -w '%{http_code}' --max-time 30 --retry 3 --retry-delay 10 \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            "$SUPABASE_URL/rest/v1/recipes?select=id&limit=1")
+          echo "HTTP $status"
+          if [ "$status" != "200" ]; then
+            # A paused project answers with an error page instead. Failing here makes GitHub
+            # email the repository owner, so a pause is noticed the day it happens.
+            echo "::error::Supabase did not answer the query (HTTP $status). The project may be paused: resume it from the Supabase dashboard."
+            head -c 500 body.json
+            exit 1
+          fi
+
+      - name: Stay enabled
+        # GitHub turns off scheduled workflows in a public repository after 60 days without
+        # commits. Re-enabling this workflow through the API on every run keeps it from being
+        # switched off during a quiet stretch. A failure here must not hide a good ping.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/supabase-keepalive.yml/enable"

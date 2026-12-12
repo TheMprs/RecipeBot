@@ -5,9 +5,11 @@ on:
     branches:
       - main
     # Docs-only pushes have nothing to build — without this they restart the live bot.
+    # Same for the Supabase keep-alive, which is its own scheduled workflow.
     paths-ignore:
       - 'README.md'
       - 'docs/**'
+      - '.github/workflows/supabase-keepalive.yml'
 
 jobs:
   # The web app deploys through Vercel, not from here, so this job gates nothing on its
